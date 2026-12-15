@@ -12,8 +12,14 @@ struct MediaCleanerTabView: View {
     @State private var previewItem: MediaFileItem? = nil
 
     private var filtered: [MediaFileItem] {
-        guard let kind = selectedKind else { return mediaItems }
-        return mediaItems.filter { $0.kind == kind }
+        let q = appState.searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        return mediaItems.filter { item in
+            if let kind = selectedKind, item.kind != kind { return false }
+            if !q.isEmpty {
+                return item.name.lowercased().contains(q) || item.displayPath.lowercased().contains(q)
+            }
+            return true
+        }
     }
 
     private var allFilteredChecked: Bool {

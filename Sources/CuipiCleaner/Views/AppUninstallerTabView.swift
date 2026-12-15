@@ -14,9 +14,15 @@ struct AppUninstallerTabView: View {
     @State private var filterText: String = ""
 
     private var filteredApps: [InstalledAppInfo] {
-        let q = filterText.trimmingCharacters(in: .whitespaces).lowercased()
+        let localQ = filterText.trimmingCharacters(in: .whitespaces).lowercased()
+        let globalQ = appState.searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        let q = !localQ.isEmpty ? localQ : globalQ
         if q.isEmpty { return apps }
-        return apps.filter { $0.name.lowercased().contains(q) || $0.bundleID.lowercased().contains(q) }
+        return apps.filter {
+            $0.name.lowercased().contains(q)
+                || $0.bundleID.lowercased().contains(q)
+                || $0.path.lowercased().contains(q)
+        }
     }
 
     private var checkedBytes: Int64 {
@@ -195,11 +201,11 @@ struct AppUninstallerTabView: View {
                                 .foregroundStyle(p.mute)
                             Spacer()
                             CuipiPillButton(
-                                title: "连同残留移入废纸篓",
+                                title: app.isRunning ? "退出并连同残留移入废纸篓" : "连同残留移入废纸篓",
                                 icon: "trash",
                                 kind: .danger,
                                 height: 36,
-                                isDisabled: checkedRemnantIDs.isEmpty || app.isRunning
+                                isDisabled: checkedRemnantIDs.isEmpty
                             ) {
                                 uninstallChecked(app: app)
                             }
@@ -253,6 +259,10 @@ struct AppUninstallerTabView: View {
         let targets = remnants.filter { checkedRemnantIDs.contains($0.id) }
         guard !targets.isEmpty else { return }
         Task {
+            if app.isRunning {
+                appState.showToast("正在退出「\(app.name)」...")
+                await AppUninstallerService.shared.quitRunningApp(app)
+            }
             let res = await Task.detached(priority: .userInitiated) {
                 AppUninstallerService.shared.moveRemnantsToTrash(targets, appName: app.name)
             }.value

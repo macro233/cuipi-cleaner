@@ -39,9 +39,12 @@ final class AppUninstallerService {
                     let fullPath = (dir as NSString).appendingPathComponent(entry)
                     let plistPath = "\(fullPath)/Contents/Info.plist"
                     let dict = NSDictionary(contentsOfFile: plistPath)
-                    let name = (dict?["CFBundleDisplayName"] as? String)
+                    let fileName = (entry as NSString).deletingPathExtension
+                    let bundleName = (dict?["CFBundleDisplayName"] as? String)
                         ?? (dict?["CFBundleName"] as? String)
-                        ?? (entry as NSString).deletingPathExtension
+                        ?? fileName
+                    // 如果 .app 文件名比内部短名更具辨识度（如 System Data Unpacked vs Unpacked），优先展示文件名
+                    let name = fileName.count > bundleName.count ? fileName : bundleName
                     let bid = (dict?["CFBundleIdentifier"] as? String) ?? ""
                     let version = (dict?["CFBundleShortVersionString"] as? String)
                         ?? (dict?["CFBundleVersion"] as? String)
@@ -49,6 +52,7 @@ final class AppUninstallerService {
                     let size = SystemDataScanner.directoryOrFileSize(atPath: fullPath)
                     let isRunning = (!bid.isEmpty && running.bundleIDs.contains(bid.lowercased()))
                         || running.names.contains(name.lowercased())
+                        || running.names.contains(bundleName.lowercased())
 
                     apps.append(InstalledAppInfo(
                         id: fullPath,
@@ -138,6 +142,28 @@ final class AppUninstallerService {
 
             return results
         }.value
+    }
+
+    /// 安全退出正在运行的目标应用（支持菜单栏常驻软件），便于随后完整卸载
+    @MainActor
+    func quitRunningApp(_ app: InstalledAppInfo) async {
+        let targets = NSWorkspace.shared.runningApplications.filter { running in
+            if !app.bundleID.isEmpty, running.bundleIdentifier?.lowercased() == app.bundleID.lowercased() {
+                return true
+            }
+            if let url = running.bundleURL, url.path == app.path {
+                return true
+            }
+            return running.localizedName?.lowercased() == app.name.lowercased()
+        }
+        for proc in targets {
+            proc.terminate()
+        }
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        for proc in targets where !proc.isTerminated {
+            proc.forceTerminate()
+        }
+        try? await Task.sleep(nanoseconds: 300_000_000)
     }
 
     func moveRemnantsToTrash(_ items: [AppRemnantItem], appName: String) -> ExecutionResult {

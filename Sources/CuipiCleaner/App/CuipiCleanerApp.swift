@@ -166,17 +166,14 @@ final class CuipiAppDelegate: NSObject, NSApplicationDelegate {
 
         let m = appState.systemMonitor.metrics
         let gb = appState.diskStatus.availableGB
-        let below = appState.autoDaemon.config.enabled && gb < appState.autoDaemon.config.thresholdGB
-        if !below,
-           let iconURL = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png")
-               ?? Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
+        if let iconURL = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png")
+            ?? Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
            let img = NSImage(contentsOf: iconURL) {
             img.isTemplate = true
-            img.size = NSSize(width: 16, height: 16)
+            img.size = NSSize(width: 17, height: 17)
             button.image = img
         } else {
-            let symbolName = below ? "externaldrive.badge.exclamationmark" : "sparkles"
-            button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "脆皮清理")
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "脆皮清理")
         }
         button.imagePosition = .imageLeading
 

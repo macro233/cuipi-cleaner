@@ -395,6 +395,10 @@ final class AppState: ObservableObject {
         }
 
         isAnalyzingAI = true
+        searchText = ""
+        selectedCategory = nil
+        selectedTier = .review
+        selectedTab = .systemData
         aiStatusText = "正在准备脱敏元数据..."
         let snapshotItems = items
         let currentConfig = aiConfig

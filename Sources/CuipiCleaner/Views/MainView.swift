@@ -110,8 +110,11 @@ struct MainView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(p.ink)
                     .onChange(of: appState.searchText) { _, newValue in
-                        if !newValue.isEmpty && appState.selectedTab != .systemData {
-                            appState.selectedTab = .systemData
+                        if !newValue.isEmpty {
+                            let searchableTabs: Set<MainTab> = [.systemData, .uninstaller, .media, .updater]
+                            if !searchableTabs.contains(appState.selectedTab) {
+                                appState.selectedTab = .systemData
+                            }
                         }
                     }
                 if !appState.searchText.isEmpty {
@@ -213,9 +216,9 @@ struct MainView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             CuipiSectionHeader(
                                 title: "AI 删除判断",
-                                trailingText: appState.aiRecommendedItems.isEmpty
+                                trailingText: appState.aiJudgments.isEmpty
                                     ? "未分析"
-                                    : "推荐删 \(appState.aiRecommendedItems.count) 项"
+                                    : "已判 \(appState.aiJudgments.count) · 荐删 \(appState.aiRecommendedItems.count)"
                             )
 
                             CuipiGroup(padding: 10) {

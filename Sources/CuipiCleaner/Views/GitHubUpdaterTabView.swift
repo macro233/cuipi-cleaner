@@ -20,12 +20,20 @@ struct GitHubUpdaterTabView: View {
     @State private var isSearchingGitHub: Bool = false
     @State private var searchError: String? = nil
 
+    private var searchFilteredApps: [InstalledAppInfo] {
+        let q = appState.searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        if q.isEmpty { return apps }
+        return apps.filter {
+            $0.name.lowercased().contains(q) || $0.bundleID.lowercased().contains(q)
+        }
+    }
+
     private var boundApps: [InstalledAppInfo] {
-        apps.filter { GitHubUpdaterService.shared.resolveRepo(for: $0, customBindings: bindings) != nil }
+        searchFilteredApps.filter { GitHubUpdaterService.shared.resolveRepo(for: $0, customBindings: bindings) != nil }
     }
 
     private var unboundApps: [InstalledAppInfo] {
-        apps.filter { GitHubUpdaterService.shared.resolveRepo(for: $0, customBindings: bindings) == nil }
+        searchFilteredApps.filter { GitHubUpdaterService.shared.resolveRepo(for: $0, customBindings: bindings) == nil }
     }
 
     var body: some View {
