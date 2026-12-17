@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 
@@ -36,12 +37,24 @@ struct SystemMetrics: Equatable {
     }
 }
 
-/// 纯原生 Darwin 内核实时监控（getifaddrs 网速 + Mach CPU/内存），零外部进程、极低开销
+/// 纯原生 Darwin 内核实时监控（getifaddrs 网速 + Mach CPU/内存），支持动态降频、息屏休眠与低电量自适应
 @MainActor
 final class SystemMonitorService: ObservableObject {
+    enum SamplingMode: Equatable {
+        case paused          // 息屏或不可见：完全停止轮询（0 唤醒）
+        case foreground      // 主窗口总览页或顶部弹窗打开：3 秒采样
+        case menuBarLive     // 仅顶部栏显示网速：5 秒采样
+        case menuBarLight    // 仅顶部栏显示内存/磁盘/CPU（无网速）：15 秒采样
+    }
+
     @Published var metrics = SystemMetrics()
 
     private var timer: Timer?
+    private var mode: SamplingMode = .foreground
+    private var isScreenAsleep: Bool = false
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var powerObserver: NSObjectProtocol?
+
     private var prevInBytes: UInt64 = 0
     private var prevOutBytes: UInt64 = 0
     private var prevSampleTime: Date?
@@ -54,19 +67,110 @@ final class SystemMonitorService: ObservableObject {
         prevSampleTime = Date()
         prevCPUTicks = Self.readCPUTicks()
         sampleNow()
-        start()
+        registerPowerAndSleepObservers()
+        rescheduleTimer()
     }
 
-    func start() {
+    deinit {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            wsCenter.removeObserver(obs)
+        }
+        if let powerObserver {
+            NotificationCenter.default.removeObserver(powerObserver)
+        }
+    }
+
+    func setMode(_ newMode: SamplingMode) {
+        guard mode != newMode else { return }
+        mode = newMode
+        rescheduleTimer()
+    }
+
+    func refreshOnce() {
+        guard !isScreenAsleep else { return }
+        sampleNow()
+    }
+
+    private func registerPowerAndSleepObservers() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let sleepNames: [Notification.Name] = [
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.willSleepNotification
+        ]
+        for name in sleepNames {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.isScreenAsleep = true
+                    self?.rescheduleTimer()
+                }
+            }
+            workspaceObservers.append(obs)
+        }
+
+        let wakeNames: [Notification.Name] = [
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.didWakeNotification
+        ]
+        for name in wakeNames {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.isScreenAsleep = false
+                    // 唤醒后重置基准，避免息屏期间累计字节算出异常瞬时网速
+                    let net = Self.readNetworkBytes()
+                    self.prevInBytes = net.inBytes
+                    self.prevOutBytes = net.outBytes
+                    self.prevSampleTime = Date()
+                    self.prevCPUTicks = Self.readCPUTicks()
+                    self.rescheduleTimer()
+                }
+            }
+            workspaceObservers.append(obs)
+        }
+
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name.NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.rescheduleTimer()
+            }
+        }
+    }
+
+    private func rescheduleTimer() {
+        timer?.invalidate()
+        timer = nil
+
+        guard !isScreenAsleep, mode != .paused else { return }
+
+        let baseInterval: TimeInterval
+        switch mode {
+        case .paused:
+            return
+        case .foreground:
+            baseInterval = 3.0
+        case .menuBarLive:
+            baseInterval = 5.0
+        case .menuBarLight:
+            baseInterval = 15.0
+        }
+
+        let isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let interval = isLowPower ? baseInterval * 2.0 : baseInterval
+
+        let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.sampleNow()
             }
         }
-        if let timer {
-            RunLoop.main.add(timer, forMode: .common)
-        }
+        // 允许 macOS 合并定时器唤醒，大幅降低 CPU 唤醒次数与能耗
+        t.tolerance = interval * 0.35
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
 
     private func sampleNow() {
@@ -107,14 +211,18 @@ final class SystemMonitorService: ObservableObject {
         // Memory
         let mem = Self.readMemoryUsage()
 
-        metrics = SystemMetrics(
-            downloadBytesPerSec: downSpeed,
-            uploadBytesPerSec: upSpeed,
-            cpuUsagePercent: cpuPct,
-            memoryUsedGB: mem.usedGB,
+        // 按显示精度量化，无实质变化时不触发 @Published 广播与 UI 重绘
+        let next = SystemMetrics(
+            downloadBytesPerSec: downSpeed < 1024 ? 0 : downSpeed,
+            uploadBytesPerSec: upSpeed < 1024 ? 0 : upSpeed,
+            cpuUsagePercent: cpuPct.rounded(),
+            memoryUsedGB: (mem.usedGB * 10).rounded() / 10.0,
             memoryTotalGB: mem.totalGB,
-            memoryUsagePercent: mem.percent
+            memoryUsagePercent: mem.percent.rounded()
         )
+        if next != metrics {
+            metrics = next
+        }
     }
 
     /// 读取所有活跃物理/VPN 网卡（排除 lo0）累计收发字节数

@@ -44,10 +44,12 @@ final class SafeTrashExecutor {
     }
 
     /// 执行清理（默认 moveToTrash = true；仅自动守护模式 B 可传 directPurgeRebuildable = true）
+    /// allowProtectedPaths：用户主动卸载时，由「应用卸载」页签逐项确认过的精确路径（如 .app 本体、 Preferences 下该应用的偏好文件），仍只能移入废纸篓
     func execute(
         items: [ScanItem],
         source: CleanTriggerSource,
-        directPurgeRebuildable: Bool = false
+        directPurgeRebuildable: Bool = false,
+        allowProtectedPaths: Set<String> = []
     ) -> ExecutionResult {
         let fm = FileManager.default
         let running = ProtectedPaths.runningAppIdentifiers()
@@ -66,8 +68,9 @@ final class SafeTrashExecutor {
         var cleanedPaths: [String] = []
 
         for item in items {
-            // 二次复检 1：硬保护名单绝对拦截
-            if ProtectedPaths.isHardProtected(path: item.path) {
+            // 二次复检 1：硬保护名单绝对拦截（卸载页签逐项确认过的精确路径除外）
+            let normalized = URL(fileURLWithPath: item.path).standardizedFileURL.path
+            if ProtectedPaths.isHardProtected(path: item.path) && !allowProtectedPaths.contains(normalized) {
                 skippedCount += 1
                 skippedReasons.append("已拦截保护路径：\(item.name)")
                 continue

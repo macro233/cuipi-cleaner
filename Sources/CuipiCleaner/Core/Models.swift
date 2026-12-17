@@ -99,21 +99,30 @@ struct ScanItem: Identifiable, Hashable, Codable {
 
 // MARK: - 磁盘概览与快照
 
-struct DiskStatus {
+struct DiskStatus: Equatable {
     let totalBytes: Int64
     let availableBytes: Int64
     let usedBytes: Int64
+    let realFreeBytes: Int64
 
     var usedRatio: Double {
         guard totalBytes > 0 else { return 0 }
         return min(1.0, max(0.0, Double(usedBytes) / Double(totalBytes)))
     }
 
+    var totalGB: Double {
+        Double(totalBytes) / 1_073_741_824.0
+    }
+
     var availableGB: Double {
         Double(availableBytes) / 1_073_741_824.0
     }
 
-    static let empty = DiskStatus(totalBytes: 0, availableBytes: 0, usedBytes: 0)
+    var realFreeGB: Double {
+        Double(realFreeBytes) / 1_073_741_824.0
+    }
+
+    static let empty = DiskStatus(totalBytes: 0, availableBytes: 0, usedBytes: 0, realFreeBytes: 0)
 }
 
 struct ScanSnapshot: Codable, Identifiable {

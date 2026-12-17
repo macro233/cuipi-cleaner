@@ -264,16 +264,22 @@ struct AppUninstallerTabView: View {
                 await AppUninstallerService.shared.quitRunningApp(app)
             }
             let res = await Task.detached(priority: .userInitiated) {
-                AppUninstallerService.shared.moveRemnantsToTrash(targets, appName: app.name)
+                AppUninstallerService.shared.moveRemnantsToTrash(targets, app: app)
             }.value
             appState.auditRecords = SafeTrashExecutor.shared.loadAuditRecords()
             appState.diskStatus = SystemDataScanner.currentDiskStatus()
-            appState.showToast("已将「\(app.name)」及 \(res.succeededCount) 处残留（\(ByteFormat.gbString(res.freedBytes))）移入废纸篓")
-            if targets.contains(where: \.isBundleSelf) {
+            let bundleRemoved = !FileManager.default.fileExists(atPath: app.path)
+            if bundleRemoved {
+                if res.skippedCount > 0 {
+                    appState.showToast("「\(app.name)」已移入废纸篓，另有 \(res.skippedCount) 项被跳过")
+                } else {
+                    appState.showToast("已将「\(app.name)」及 \(res.succeededCount) 处残留（\(ByteFormat.gbString(res.freedBytes))）移入废纸篓")
+                }
                 apps.removeAll { $0.id == app.id }
                 selectedApp = apps.first
                 if let next = selectedApp { selectApp(next) }
             } else {
+                appState.showToast("「\(app.name)」本体未能移入废纸篓（已处理 \(res.succeededCount) 项残留，\(res.skippedCount) 项被跳过），请检查权限后重试")
                 selectApp(app)
             }
         }

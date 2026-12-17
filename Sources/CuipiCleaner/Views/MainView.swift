@@ -83,12 +83,13 @@ struct MainView: View {
 
                 // 当前剩余空间胶囊提示
                 let availGB = appState.diskStatus.availableGB
+                let totalGB = appState.diskStatus.totalGB
                 let isLow = availGB < appState.autoDaemon.config.thresholdGB
                 HStack(spacing: 5) {
                     Circle()
                         .fill(isLow ? p.danger : p.success)
                         .frame(width: 7, height: 7)
-                    Text(String(format: "剩余 %.1f GB", availGB))
+                    Text(String(format: "剩余 %.1f / %.0f GB", availGB, totalGB))
                         .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(isLow ? p.danger : p.ink)
@@ -96,6 +97,7 @@ struct MainView: View {
                 .padding(.horizontal, 11)
                 .frame(height: 28)
                 .background(Capsule().fill(isLow ? p.dangerSoft : p.page))
+                .help(String(format: "含系统可清除空间 %.1f GB · 物理空闲 %.1f GB", availGB, appState.diskStatus.realFreeGB))
             }
 
             Spacer()
@@ -111,7 +113,7 @@ struct MainView: View {
                     .foregroundStyle(p.ink)
                     .onChange(of: appState.searchText) { _, newValue in
                         if !newValue.isEmpty {
-                            let searchableTabs: Set<MainTab> = [.systemData, .uninstaller, .media, .updater]
+                            let searchableTabs: Set<MainTab> = [.systemData, .uninstaller, .startupItems, .media, .updater]
                             if !searchableTabs.contains(appState.selectedTab) {
                                 appState.selectedTab = .systemData
                             }
@@ -345,32 +347,64 @@ struct MainView: View {
                         }
 
                         // 区块 5：低空间自动清除快捷开关（核心需求 2）
+                        let availGB = appState.diskStatus.availableGB
+                        let thresholdGB = appState.autoDaemon.config.thresholdGB
+                        let isBelowThreshold = availGB < thresholdGB
                         CuipiGroup(padding: 12) {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("低空间自动清除")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(p.ink)
-                                    Text(String(format: "低于 %.0f GB 自动触发", appState.autoDaemon.config.thresholdGB))
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(p.mute)
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("低空间自动清除")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(p.ink)
+                                        Text(isBelowThreshold
+                                             ? String(format: "剩余 %.1f GB（已低于 %.0f GB）", availGB, thresholdGB)
+                                             : String(format: "低于 %.0f GB 自动触发", thresholdGB))
+                                            .font(.system(size: 11.5))
+                                            .monospacedDigit()
+                                            .foregroundStyle(isBelowThreshold ? p.danger : p.mute)
+                                    }
+                                    Spacer()
+                                    Toggle("", isOn: Binding(
+                                        get: { appState.autoDaemon.config.enabled },
+                                        set: { newVal in
+                                            appState.setAutoCleanEnabled(newVal)
+                                        }
+                                    ))
+                                    .toggleStyle(.switch)
+                                    .labelsHidden()
                                 }
-                                Spacer()
-                                Toggle("", isOn: Binding(
-                                    get: { appState.autoDaemon.config.enabled },
-                                    set: { newVal in
-                                        appState.autoDaemon.config.enabled = newVal
-                                        if newVal {
-                                            appState.autoDaemon.startMonitoringIfEnabled()
-                                            appState.showToast("已开启自动守护（阈值 \(Int(appState.autoDaemon.config.thresholdGB)) GB）")
-                                        } else {
-                                            appState.autoDaemon.stopMonitoring()
-                                            appState.showToast("已暂停低空间自动守护")
+
+                                if appState.autoDaemon.config.enabled {
+                                    CuipiDashedDivider()
+
+                                    Text(appState.autoDaemon.shortStatusText)
+                                        .font(.system(size: 11))
+                                        .monospacedDigit()
+                                        .foregroundStyle(p.mute)
+                                        .lineLimit(1)
+
+                                    HStack(spacing: 6) {
+                                        CuipiPillButton(
+                                            title: appState.autoDaemon.isEvaluating ? "清理中..." : "立即触发",
+                                            icon: "bolt.circle",
+                                            kind: isBelowThreshold ? .primary : .neutral,
+                                            height: 32,
+                                            fullWidth: true,
+                                            isDisabled: appState.autoDaemon.isEvaluating
+                                        ) {
+                                            appState.triggerAutoCheckNow()
+                                        }
+
+                                        CuipiPillButton(
+                                            title: "设置",
+                                            kind: .neutral,
+                                            height: 32
+                                        ) {
+                                            appState.selectedTab = .autoGuard
                                         }
                                     }
-                                ))
-                                .toggleStyle(.switch)
-                                .labelsHidden()
+                                }
                             }
                         }
                     }
@@ -465,10 +499,14 @@ struct MainView: View {
                     SystemDataTabView()
                 case .uninstaller:
                     AppUninstallerTabView()
+                case .startupItems:
+                    StartupItemsTabView()
                 case .media:
                     MediaCleanerTabView()
                 case .updater:
                     GitHubUpdaterTabView()
+                case .ipaPush:
+                    IPAPushTabView()
                 case .autoGuard:
                     AutoGuardTabView()
                 case .audit:

@@ -8,10 +8,38 @@ final class AutoCleanDaemon: ObservableObject {
     @Published var config: AutoCleanConfig {
         didSet { saveConfig() }
     }
+    @Published var isEvaluating: Bool = false
 
     private var timer: Timer?
+    private var initialCheckTask: Task<Void, Never>?
     private let configURL: URL
     var onAutoCleanCompleted: ((ExecutionResult, DiskStatus) -> Void)?
+    var onDiskStatusRefreshed: ((DiskStatus) -> Void)?
+
+    var cooldownRemainingHours: Double? {
+        guard let last = config.lastTriggeredAt else { return nil }
+        let remain = config.cooldownHours - Date().timeIntervalSince(last) / 3600.0
+        return remain > 0 ? remain : nil
+    }
+
+    var shortStatusText: String {
+        if isEvaluating {
+            return "正在检测并自动清理..."
+        }
+        guard config.enabled else {
+            return "已暂停"
+        }
+        if let last = config.lastTriggeredAt {
+            let f = DateFormatter()
+            f.dateFormat = "HH:mm"
+            let timeStr = f.string(from: last)
+            if let rem = cooldownRemainingHours {
+                return String(format: "上次 %@ 已触发（冷却剩 %.1fh）", timeStr, rem)
+            }
+            return "上次 \(timeStr) 已触发 · 待命中"
+        }
+        return "守护运行中 · 尚未触发"
+    }
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -27,25 +55,44 @@ final class AutoCleanDaemon: ObservableObject {
         }
     }
 
-    func startMonitoringIfEnabled() {
+    func startMonitoringIfEnabled(triggerSoon: Bool = false) {
         stopMonitoring()
         guard config.enabled else { return }
         let interval = max(5.0, config.checkIntervalMinutes) * 60.0
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                await self?.evaluateAndRun(manualForce: false)
+                _ = await self?.evaluateAndRun(manualForce: false)
+            }
+        }
+        t.tolerance = min(60.0, interval * 0.2)
+        timer = t
+
+        if triggerSoon {
+            initialCheckTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled else { return }
+                _ = await self?.evaluateAndRun(manualForce: false)
             }
         }
     }
 
     func stopMonitoring() {
+        initialCheckTask?.cancel()
+        initialCheckTask = nil
         timer?.invalidate()
         timer = nil
     }
 
     /// 评估当前可用空间并在满足条件时执行自动清除（manualForce = true 用于用户点击「立即试检」）
     func evaluateAndRun(manualForce: Bool, cachedItems: [ScanItem]? = nil) async -> String {
+        guard !isEvaluating else {
+            return "自动清理正在执行中..."
+        }
+        isEvaluating = true
+        defer { isEvaluating = false }
+
         let disk = SystemDataScanner.currentDiskStatus()
+        onDiskStatusRefreshed?(disk)
         let availGB = disk.availableGB
 
         if availGB >= config.thresholdGB {
@@ -60,7 +107,9 @@ final class AutoCleanDaemon: ObservableObject {
             let elapsedHours = Date().timeIntervalSince(last) / 3600.0
             if elapsedHours < config.cooldownHours {
                 let remain = config.cooldownHours - elapsedHours
-                return String(format: "处于冷却期（剩余 %.1f 小时），跳过自动清理", remain)
+                let f = DateFormatter()
+                f.dateFormat = "HH:mm"
+                return String(format: "上次 %@ 已触发，处于冷却期（剩余 %.1f 小时）", f.string(from: last), remain)
             }
         }
 
@@ -108,12 +157,13 @@ final class AutoCleanDaemon: ObservableObject {
         }.value
 
         let newDisk = SystemDataScanner.currentDiskStatus()
+        onDiskStatusRefreshed?(newDisk)
         let freedStr = ByteFormat.gbString(result.freedBytes)
         let summary: String
         if directPurge {
             summary = String(format: "已自动释放 %@ 可重建缓存（%d 项），当前可用 %.1f GB", freedStr, result.succeededCount, newDisk.availableGB)
         } else {
-            summary = String(format: "已将 %@ 安全缓存移入废纸篓（%d 项），清空废纸篓即可释放空间", freedStr, result.succeededCount)
+            summary = String(format: "已将 %@ 安全缓存移入废纸篓（%d 项），清空废纸篓或切换「全自动释放」可立即腾出空间", freedStr, result.succeededCount)
         }
 
         config.lastTriggeredAt = Date()

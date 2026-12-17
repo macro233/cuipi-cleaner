@@ -27,14 +27,15 @@ final class SystemDataScanner {
             return .empty
         }
         let total = Int64(values.volumeTotalCapacity ?? 0)
+        let realFree = Int64(values.volumeAvailableCapacity ?? 0)
         let available: Int64
         if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
             available = important
         } else {
-            available = Int64(values.volumeAvailableCapacity ?? 0)
+            available = realFree
         }
         let used = max(0, total - available)
-        return DiskStatus(totalBytes: total, availableBytes: available, usedBytes: used)
+        return DiskStatus(totalBytes: total, availableBytes: available, usedBytes: used, realFreeBytes: realFree)
     }
 
     /// 扫描 7 大系统数据分类（只读，不修改任何文件）

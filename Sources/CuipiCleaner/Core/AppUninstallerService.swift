@@ -166,7 +166,19 @@ final class AppUninstallerService {
         try? await Task.sleep(nanoseconds: 300_000_000)
     }
 
-    func moveRemnantsToTrash(_ items: [AppRemnantItem], appName: String) -> ExecutionResult {
+    func moveRemnantsToTrash(_ items: [AppRemnantItem], app: InstalledAppInfo) -> ExecutionResult {
+        let home = ProtectedPaths.home
+        // 卸载页签中用户已逐项确认，仅对以下精确路径放行硬保护拦截（依旧只移入废纸篓）
+        var allowProtectedPaths: Set<String> = []
+        let appBundlePath = URL(fileURLWithPath: app.path).standardizedFileURL.path
+        if appBundlePath.hasSuffix(".app"),
+           appBundlePath.hasPrefix("/Applications/") || appBundlePath.hasPrefix("\(home)/Applications/") {
+            allowProtectedPaths.insert(appBundlePath)
+        }
+        for r in items where r.path.hasPrefix("\(home)/Library/Preferences/") {
+            allowProtectedPaths.insert(URL(fileURLWithPath: r.path).standardizedFileURL.path)
+        }
+
         let scanItems = items.map { r in
             ScanItem(
                 id: r.path,
@@ -176,7 +188,7 @@ final class AppUninstallerService {
                 sizeBytes: r.sizeBytes,
                 category: .appData,
                 tier: .review,
-                reason: "卸载 \(appName) 关联文件",
+                reason: "卸载 \(app.name) 关联文件",
                 impact: "卸载应用并移入废纸篓",
                 regrows: "不会再生",
                 lastModified: nil,
@@ -187,7 +199,11 @@ final class AppUninstallerService {
                 manualCommand: nil
             )
         }
-        // 对于应用本体在 /Applications，SafeTrashExecutor 会拦截 /Applications 目录本身，但允许其子项 .app
-        return SafeTrashExecutor.shared.execute(items: scanItems, source: .manual, directPurgeRebuildable: false)
+        return SafeTrashExecutor.shared.execute(
+            items: scanItems,
+            source: .manual,
+            directPurgeRebuildable: false,
+            allowProtectedPaths: allowProtectedPaths
+        )
     }
 }

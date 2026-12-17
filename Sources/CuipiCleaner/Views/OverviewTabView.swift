@@ -4,11 +4,16 @@ import SwiftUI
 struct OverviewTabView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.palette) private var p
+    private static let liveSnapshotID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
 
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                LiveSystemMetricsBar(monitor: appState.systemMonitor, diskStatus: appState.diskStatus)
+                LiveSystemMetricsBar(
+                    monitor: appState.systemMonitor,
+                    diskStatus: appState.diskStatus,
+                    thresholdGB: appState.autoDaemon.config.thresholdGB
+                )
 
                 // 上半部分：环形图 + 三档分类汇总卡片
                 CuipiCard(padding: 20) {
@@ -58,7 +63,11 @@ struct OverviewTabView: View {
                 HStack(alignment: .top, spacing: 16) {
                     CuipiCard(padding: 20) {
                         VStack(alignment: .leading, spacing: 12) {
-                            CuipiSectionHeader(title: "可用空间趋势", icon: "chart.xyaxis.line")
+                            CuipiSectionHeader(
+                                title: "可用空间趋势",
+                                icon: "chart.xyaxis.line",
+                                trailingText: String(format: "当前 %.1f / %.0f GB", appState.diskStatus.availableGB, appState.diskStatus.totalGB)
+                            )
                             trendChart
                                 .frame(height: 165)
                         }
@@ -242,14 +251,28 @@ struct OverviewTabView: View {
     }
 
     private var trendChart: some View {
-        let snaps = appState.snapshots
+        var chartPoints = appState.snapshots
+        if appState.diskStatus.totalBytes > 0,
+           (chartPoints.last.map { Date().timeIntervalSince($0.date) > 120 } ?? true) {
+            chartPoints.append(
+                ScanSnapshot(
+                    id: Self.liveSnapshotID,
+                    date: Date(),
+                    totalSystemDataBytes: appState.totalScannedBytes,
+                    safeBytes: appState.safeBytes,
+                    reviewBytes: appState.reviewBytes,
+                    manualBytes: appState.manualBytes,
+                    diskAvailableBytes: appState.diskStatus.availableBytes
+                )
+            )
+        }
         return Group {
-            if snaps.count < 2 {
+            if chartPoints.count < 2 {
                 VStack(spacing: 8) {
                     Image(systemName: "chart.line.uptrend.xyaxis")
                         .font(.system(size: 24, weight: .light))
                         .foregroundStyle(p.mute)
-                    Text("已记录 \(snaps.count) 次扫描快照，后续扫描将自动绘制空间变化趋势")
+                    Text("已记录 \(chartPoints.count) 次扫描快照，后续扫描将自动绘制空间变化趋势")
                         .font(.system(size: 12))
                         .foregroundStyle(p.mute)
                         .multilineTextAlignment(.center)
@@ -257,7 +280,7 @@ struct OverviewTabView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(p.group))
             } else {
-                Chart(snaps) { snap in
+                Chart(chartPoints) { snap in
                     let availGB = Double(snap.diskAvailableBytes) / 1_073_741_824.0
                     LineMark(
                         x: .value("时间", snap.date),
@@ -293,9 +316,11 @@ struct OverviewTabView: View {
 private struct LiveSystemMetricsBar: View {
     @ObservedObject var monitor: SystemMonitorService
     let diskStatus: DiskStatus
+    let thresholdGB: Double
     @Environment(\.palette) private var p
 
     var body: some View {
+        let isLowDisk = diskStatus.availableGB < thresholdGB
         CuipiCard(padding: 14) {
             HStack(spacing: 12) {
                 metricCell(
@@ -325,14 +350,15 @@ private struct LiveSystemMetricsBar: View {
                 metricCell(
                     icon: "internaldrive",
                     title: "磁盘剩余",
-                    value: String(format: "%.1f GB", diskStatus.availableGB),
-                    tint: p.primary
+                    value: String(format: "%.1f / %.0f GB", diskStatus.availableGB, diskStatus.totalGB),
+                    tint: isLowDisk ? p.danger : p.primary,
+                    valueColor: isLowDisk ? p.danger : nil
                 )
             }
         }
     }
 
-    private func metricCell(icon: String, title: String, value: String, tint: Color) -> some View {
+    private func metricCell(icon: String, title: String, value: String, tint: Color, valueColor: Color? = nil) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .regular))
@@ -344,7 +370,7 @@ private struct LiveSystemMetricsBar: View {
                 Text(value)
                     .font(.system(size: 13, weight: .bold))
                     .monospacedDigit()
-                    .foregroundStyle(p.ink)
+                    .foregroundStyle(valueColor ?? p.ink)
                     .lineLimit(1)
             }
         }

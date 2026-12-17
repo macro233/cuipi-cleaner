@@ -26,12 +26,7 @@ struct AutoGuardTabView: View {
                                     Toggle("", isOn: Binding(
                                         get: { appState.autoDaemon.config.enabled },
                                         set: { val in
-                                            appState.autoDaemon.config.enabled = val
-                                            if val {
-                                                appState.autoDaemon.startMonitoringIfEnabled()
-                                            } else {
-                                                appState.autoDaemon.stopMonitoring()
-                                            }
+                                            appState.setAutoCleanEnabled(val)
                                         }
                                     ))
                                     .toggleStyle(.switch)
@@ -47,10 +42,12 @@ struct AutoGuardTabView: View {
                                             Text("触发阈值（空闲空间低于此值时启动）")
                                                 .font(.system(size: 13.5, weight: .semibold))
                                                 .foregroundStyle(p.ink)
-                                            Text(String(format: "当前主盘剩余 %.1f GB，清至 %.0f GB（+%.0f GB 缓冲）即停止",
+                                            Text(String(format: "当前可用 %.1f GB（物理空闲 %.1f GB / 共 %.0f GB），低于 %.0f GB 触发，清至 %.0f GB 即停止",
                                                         appState.diskStatus.availableGB,
-                                                        appState.autoDaemon.config.thresholdGB + appState.autoDaemon.config.bufferGB,
-                                                        appState.autoDaemon.config.bufferGB))
+                                                        appState.diskStatus.realFreeGB,
+                                                        appState.diskStatus.totalGB,
+                                                        appState.autoDaemon.config.thresholdGB,
+                                                        appState.autoDaemon.config.thresholdGB + appState.autoDaemon.config.bufferGB))
                                                 .font(.system(size: 11.5))
                                                 .monospacedDigit()
                                                 .foregroundStyle(p.mute)
@@ -108,7 +105,13 @@ struct AutoGuardTabView: View {
                                                      appState.autoDaemon.config.checkIntervalMinutes,
                                                      appState.autoDaemon.config.cooldownHours)
                                 ) {
-                                    CuipiPillButton(title: "立即试检一次", icon: "play", kind: .cta, height: 34) {
+                                    CuipiPillButton(
+                                        title: appState.autoDaemon.isEvaluating ? "检测清理中..." : "立即试检一次",
+                                        icon: "play",
+                                        kind: .cta,
+                                        height: 34,
+                                        isDisabled: appState.autoDaemon.isEvaluating
+                                    ) {
                                         appState.triggerAutoCheckNow()
                                     }
                                 }
@@ -116,13 +119,21 @@ struct AutoGuardTabView: View {
                         }
 
                         // 最近执行状态条
-                        HStack(spacing: 8) {
-                            Image(systemName: "clock")
-                                .font(.system(size: 13))
-                                .foregroundStyle(p.mute)
-                            Text("最近状态：\(appState.autoDaemon.config.lastActionSummary)")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(p.ink)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(p.mute)
+                                Text("\(appState.autoDaemon.shortStatusText) · \(appState.autoDaemon.config.lastActionSummary)")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(p.ink)
+                            }
+                            if appState.autoDaemon.config.mode == .safeTrashWithNotify {
+                                Text("提示：稳妥模式仅将缓存移入废纸篓，需清空废纸篓或切换「全自动释放」才会立即增加可用空间")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(p.mute)
+                                    .padding(.leading, 21)
+                            }
                         }
                         .padding(.horizontal, 4)
                     }

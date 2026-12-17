@@ -258,108 +258,102 @@ struct MediaCleanerTabView: View {
         let currentIndex = list.firstIndex(where: { $0.id == item.id }) ?? 0
         let checked = checkedIDs.contains(item.id)
 
-        return ZStack {
-            p.canvas.ignoresSafeArea()
+        return VStack(spacing: 16) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(p.ink)
+                        .lineLimit(1)
+                    Text("\(item.kind.rawValue) · \(ByteFormat.string(item.sizeBytes)) · \(item.displayPath)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.mute)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                Text("\(currentIndex + 1) / \(max(1, list.count))")
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(p.mute)
+                Button {
+                    previewItem = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(p.mute)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(p.chip))
+                }
+                .buttonStyle(.plain)
+            }
 
-            CuipiCard(padding: 20) {
-                VStack(spacing: 14) {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name)
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(p.ink)
-                                .lineLimit(1)
-                            Text("\(item.kind.rawValue) · \(ByteFormat.string(item.sizeBytes)) · \(item.displayPath)")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(p.mute)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer()
-                        Text("\(currentIndex + 1) / \(max(1, list.count))")
-                            .font(.system(size: 12, weight: .semibold))
-                            .monospacedDigit()
+            // 直接展示图片，不套多余背景容器
+            Group {
+                if item.kind != .screenRecording, let img = NSImage(contentsOfFile: item.path) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "video")
+                            .font(.system(size: 40, weight: .light))
                             .foregroundStyle(p.mute)
-                        Button {
-                            previewItem = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(p.mute)
-                                .frame(width: 30, height: 30)
-                                .background(Circle().fill(p.chip))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    // 预览画布
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(p.group)
-                        if item.kind != .screenRecording, let img = NSImage(contentsOfFile: item.path) {
-                            Image(nsImage: img)
-                                .resizable()
-                                .scaledToFit()
-                                .padding(12)
-                        } else {
-                            VStack(spacing: 12) {
-                                Image(systemName: "video")
-                                    .font(.system(size: 40, weight: .light))
-                                    .foregroundStyle(p.mute)
-                                Text("屏幕录制视频请点击下方「系统打开」播放")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(p.mute)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    // 底部切换与操作栏
-                    HStack(spacing: 10) {
-                        CuipiPillButton(
-                            title: "上一张",
-                            icon: "chevron.left",
-                            kind: .neutral,
-                            height: 34,
-                            isDisabled: currentIndex <= 0
-                        ) {
-                            if currentIndex > 0 { previewItem = list[currentIndex - 1] }
-                        }
-
-                        CuipiPillButton(
-                            title: "下一张",
-                            icon: "chevron.right",
-                            kind: .neutral,
-                            height: 34,
-                            isDisabled: currentIndex >= list.count - 1
-                        ) {
-                            if currentIndex < list.count - 1 { previewItem = list[currentIndex + 1] }
-                        }
-
-                        Spacer()
-
-                        CuipiPillButton(title: "系统打开", icon: "arrow.up.forward.square", kind: .neutral, height: 34) {
-                            NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
-                        }
-
-                        CuipiPillButton(title: "访达定位", icon: "folder", kind: .neutral, height: 34) {
-                            appState.revealInFinder(path: item.path)
-                        }
-
-                        CuipiPillButton(
-                            title: checked ? "已勾选待删" : "勾选待删",
-                            icon: checked ? "checkmark.circle.fill" : "circle",
-                            kind: checked ? .selected : .primary,
-                            height: 34
-                        ) {
-                            toggleItem(item)
-                        }
+                        Text("屏幕录制视频请点击下方「系统打开」播放")
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.mute)
                     }
                 }
             }
-            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // 底部切换与操作栏
+            HStack(spacing: 10) {
+                CuipiPillButton(
+                    title: "上一张",
+                    icon: "chevron.left",
+                    kind: .neutral,
+                    height: 34,
+                    isDisabled: currentIndex <= 0
+                ) {
+                    if currentIndex > 0 { previewItem = list[currentIndex - 1] }
+                }
+
+                CuipiPillButton(
+                    title: "下一张",
+                    icon: "chevron.right",
+                    kind: .neutral,
+                    height: 34,
+                    isDisabled: currentIndex >= list.count - 1
+                ) {
+                    if currentIndex < list.count - 1 { previewItem = list[currentIndex + 1] }
+                }
+
+                Spacer()
+
+                CuipiPillButton(title: "系统打开", icon: "arrow.up.forward.square", kind: .neutral, height: 34) {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
+                }
+
+                CuipiPillButton(title: "访达定位", icon: "folder", kind: .neutral, height: 34) {
+                    appState.revealInFinder(path: item.path)
+                }
+
+                CuipiPillButton(
+                    title: checked ? "已勾选待删" : "勾选待删",
+                    icon: checked ? "checkmark.circle.fill" : "circle",
+                    kind: checked ? .selected : .primary,
+                    height: 34
+                ) {
+                    toggleItem(item)
+                    previewItem = nil
+                }
+            }
         }
+        .padding(20)
         .frame(width: 760, height: 580)
+        .background(p.page)
     }
 
     private func toggleItem(_ item: MediaFileItem) {

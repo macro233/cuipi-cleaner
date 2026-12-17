@@ -14,13 +14,29 @@ struct CuipiCleanerEntry {
 }
 
 @MainActor
-final class CuipiAppDelegate: NSObject, NSApplicationDelegate {
+final class CuipiAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     private let appState = AppState()
     private var mainWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private var cancellables = Set<AnyCancellable>()
     private var defaultsObserver: NSObjectProtocol?
+
+    // 缓存顶部栏图标与上一次渲染快照，避免定时重读磁盘与无意义重绘
+    private lazy var cachedMenuBarIcon: NSImage? = {
+        if let iconURL = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png")
+            ?? Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
+           let img = NSImage(contentsOf: iconURL) {
+            img.isTemplate = true
+            img.size = NSSize(width: 17, height: 17)
+            return img
+        }
+        return NSImage(systemSymbolName: "sparkles", accessibilityDescription: "脆皮清理")
+    }()
+    private var cachedSymbols: [String: NSImage] = [:]
+    private let statusBarFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+    private var lastStatusBarKey: String = ""
+    private var isPopoverOpen: Bool = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: appState.isDarkTheme ? .darkAqua : .aqua)
@@ -90,6 +106,7 @@ final class CuipiAppDelegate: NSObject, NSApplicationDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.center()
 
         mainWindow = window
@@ -106,6 +123,7 @@ final class CuipiAppDelegate: NSObject, NSApplicationDelegate {
 
         let pop = NSPopover()
         pop.behavior = .transient
+        pop.delegate = self
         pop.contentSize = NSSize(width: 326, height: 440)
         pop.contentViewController = NSHostingController(
             rootView: MenuBarPopoverWrapper(
@@ -142,6 +160,13 @@ final class CuipiAppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        appState.$selectedTab
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.recomputeMonitorMode()
+            }
+            .store(in: &cancellables)
+
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: nil,
@@ -150,14 +175,88 @@ final class CuipiAppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 let enabled = UserDefaults.standard.object(forKey: "cuipi.menubar.enabled") as? Bool ?? true
-                self.statusItem?.isVisible = enabled
+                if self.statusItem?.isVisible != enabled {
+                    self.statusItem?.isVisible = enabled
+                }
+                self.recomputeMonitorMode()
                 self.updateStatusBarLabel()
             }
         }
+        recomputeMonitorMode()
+    }
+
+    // MARK: - 省电调度：按窗口可见性、当前标签与顶部栏状态动态降频/休眠
+
+    private func recomputeMonitorMode() {
+        let ud = UserDefaults.standard
+        let menuBarEnabled = ud.object(forKey: "cuipi.menubar.enabled") as? Bool ?? true
+        let showNet = ud.object(forKey: "cuipi.menubar.showNetwork") as? Bool ?? true
+
+        let isMainVisible: Bool = {
+            guard let w = mainWindow, w.isVisible, !w.isMiniaturized else { return false }
+            return w.occlusionState.contains(.visible)
+        }()
+
+        if isPopoverOpen || (isMainVisible && appState.selectedTab == .overview) {
+            appState.systemMonitor.setMode(.foreground)
+        } else if menuBarEnabled {
+            appState.systemMonitor.setMode(showNet ? .menuBarLive : .menuBarLight)
+        } else {
+            appState.systemMonitor.setMode(.paused)
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        recomputeMonitorMode()
+        appState.refreshDiskStatus(force: true)
+        if appState.selectedTab == .overview {
+            appState.systemMonitor.refreshOnce()
+        }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        recomputeMonitorMode()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        recomputeMonitorMode()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // 延迟一帧待窗口真正隐藏后再切省电模式
+        DispatchQueue.main.async { [weak self] in
+            self?.recomputeMonitorMode()
+        }
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        recomputeMonitorMode()
+    }
+
+    func popoverWillShow(_ notification: Notification) {
+        isPopoverOpen = true
+        recomputeMonitorMode()
+        appState.refreshDiskStatus(force: true)
+        appState.systemMonitor.refreshOnce()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        isPopoverOpen = false
+        recomputeMonitorMode()
+    }
+
+    private func cachedSymbolImage(_ name: String) -> NSImage? {
+        if let existing = cachedSymbols[name] { return existing }
+        guard let sym = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        let configured = sym.withSymbolConfiguration(cfg) ?? sym
+        configured.isTemplate = true
+        cachedSymbols[name] = configured
+        return configured
     }
 
     private func updateStatusBarLabel() {
-        guard let button = statusItem?.button else { return }
+        guard let statusItem, statusItem.isVisible, let button = statusItem.button else { return }
         let ud = UserDefaults.standard
         let showNet = ud.object(forKey: "cuipi.menubar.showNetwork") as? Bool ?? true
         let showDisk = ud.object(forKey: "cuipi.menubar.showDisk") as? Bool ?? true
@@ -166,18 +265,23 @@ final class CuipiAppDelegate: NSObject, NSApplicationDelegate {
 
         let m = appState.systemMonitor.metrics
         let gb = appState.diskStatus.availableGB
-        if let iconURL = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png")
-            ?? Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png"),
-           let img = NSImage(contentsOf: iconURL) {
-            img.isTemplate = true
-            img.size = NSSize(width: 17, height: 17)
-            button.image = img
-        } else {
-            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "脆皮清理")
-        }
-        button.imagePosition = .imageLeading
 
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        let down = showNet ? SystemMetrics.formatCompactSpeed(m.downloadBytesPerSec) : ""
+        let up = showNet ? SystemMetrics.formatCompactSpeed(m.uploadBytesPerSec) : ""
+        let memStr = showMem ? String(format: "%.1fG", m.memoryFreeGB) : ""
+        let diskStr = showDisk ? String(format: "%.0fG", gb) : ""
+        let cpuStr = showCPU ? String(format: "%.0f%%", m.cpuUsagePercent) : ""
+
+        let renderKey = "\(showNet)|\(showMem)|\(showDisk)|\(showCPU)|\(down)|\(up)|\(memStr)|\(diskStr)|\(cpuStr)"
+        guard renderKey != lastStatusBarKey else { return }
+        lastStatusBarKey = renderKey
+
+        if button.image !== cachedMenuBarIcon {
+            button.image = cachedMenuBarIcon
+            button.imagePosition = .imageLeading
+        }
+
+        let font = statusBarFont
         let attr = NSMutableAttributedString()
 
         func appendSymbol(_ name: String, value: String) {
@@ -186,10 +290,7 @@ final class CuipiAppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 attr.append(NSAttributedString(string: " ", attributes: [.font: font]))
             }
-            if let sym = NSImage(systemSymbolName: name, accessibilityDescription: nil) {
-                let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-                let configured = sym.withSymbolConfiguration(cfg) ?? sym
-                configured.isTemplate = true
+            if let configured = cachedSymbolImage(name) {
                 let attachment = NSTextAttachment()
                 attachment.image = configured
                 attachment.bounds = CGRect(x: 0, y: -1.5, width: configured.size.width, height: configured.size.height)
@@ -200,23 +301,20 @@ final class CuipiAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if showNet {
-            let down = SystemMetrics.formatCompactSpeed(m.downloadBytesPerSec)
-            let up = SystemMetrics.formatCompactSpeed(m.uploadBytesPerSec)
             let prefix = attr.length == 0 ? " " : "  "
             attr.append(NSAttributedString(string: "\(prefix)↓\(down) ↑\(up)", attributes: [.font: font]))
         }
         if showMem {
-            appendSymbol("memorychip", value: String(format: "%.1fG", m.memoryFreeGB))
+            appendSymbol("memorychip", value: memStr)
         }
         if showDisk {
-            appendSymbol("internaldrive", value: String(format: "%.0fG", gb))
+            appendSymbol("internaldrive", value: diskStr)
         }
         if showCPU {
-            appendSymbol("cpu", value: String(format: "%.0f%%", m.cpuUsagePercent))
+            appendSymbol("cpu", value: cpuStr)
         }
 
         button.attributedTitle = attr
-        statusItem?.length = NSStatusItem.variableLength
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
@@ -376,12 +474,7 @@ private struct MenuBarPopoverView: View {
                         Toggle("", isOn: Binding(
                             get: { appState.autoDaemon.config.enabled },
                             set: { val in
-                                appState.autoDaemon.config.enabled = val
-                                if val {
-                                    appState.autoDaemon.startMonitoringIfEnabled()
-                                } else {
-                                    appState.autoDaemon.stopMonitoring()
-                                }
+                                appState.setAutoCleanEnabled(val)
                             }
                         ))
                         .toggleStyle(.switch)

@@ -6,6 +6,7 @@
 
 - **系统数据扫描与三档分类**：扫描系统数据占用，按安全程度分三档（可安全清理 / 需确认 / 不建议动）列出，逐项勾选后移入废纸篓。
 - **应用卸载残留扫描**：扫描已安装应用及其残留文件，辅助彻底卸载。
+- **启动项管理**：扫描用户/系统启动代理、系统守护进程与登录项，显示加载/停用/失效状态，可直接启停（系统项需一次管理员授权），失效项可一键清理。
 - **媒体扫描**：扫描大体积媒体文件，快速定位占空间的大文件。
 - **自动守护**：可设置剩余空间阈值（如低于 20/50/100 GB），空间不足时自动触发清理。
 - **AI 删除判断（可选）**：对「需确认」项，可调用你自己配置的 AI 接口（DeepSeek / OpenAI / Anthropic / 本地 Ollama 等）逐项判断能不能删；不配置则完全离线使用。
@@ -40,7 +41,7 @@ swift build
 
 本项目为纯 Swift 原创实现，无第三方代码依赖，仅使用 Apple 系统框架与 SF Symbols。
 
-功能思路上参考了 [Pearcleaner](https://github.com/alienator88/Pearcleaner) 与 [Mole](https://github.com/tw93/Mole) 等优秀的 macOS 清理工具，在此致谢；本项目未使用上述项目的任何代码。更新检测功能中出现的第三方软件名称与仓库地址仅用于为已安装软件查询新版本，相关商标归其各自所有者。
+功能思路上参考了 [Pearcleaner](https://github.com/alienator88/Pearcleaner)、[Mole](https://github.com/tw93/Mole) 与 [MacAutorunsLite](https://github.com/ugotmessage/MacAutorunsLite)（MIT，启动项管理与 launchctl 状态判定思路）等优秀的 macOS 工具，在此致谢；本项目未使用上述项目的任何代码。更新检测功能中出现的第三方软件名称与仓库地址仅用于为已安装软件查询新版本，相关商标归其各自所有者。
 
 ## 商标保留
 

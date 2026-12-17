@@ -7,8 +7,10 @@ enum MainTab: String, CaseIterable, Identifiable {
     case overview = "总览"
     case systemData = "系统数据"
     case uninstaller = "应用卸载"
+    case startupItems = "启动项"
     case media = "截图大图"
-    case updater = "开源更新"
+    case updater = "软件更新"
+    case ipaPush = "IPA 推送"
     case autoGuard = "自动守护"
     case audit = "清理记录"
     case settings = "设置"
@@ -64,6 +66,7 @@ final class AppState: ObservableObject {
     let systemMonitor = SystemMonitorService()
     private let scanner = SystemDataScanner()
     private var cancellables = Set<AnyCancellable>()
+    private var lastDiskRefreshAt: Date = .distantPast
 
     init() {
         self.isDarkTheme = UserDefaults.standard.bool(forKey: "cuipi.theme.isDark")
@@ -75,12 +78,35 @@ final class AppState: ObservableObject {
                 self?.objectWillChange.send()
             }
             .store(in: &cancellables)
+        autoDaemon.onDiskStatusRefreshed = { [weak self] disk in
+            self?.diskStatus = disk
+        }
         autoDaemon.onAutoCleanCompleted = { [weak self] _, newDisk in
             guard let self else { return }
             self.diskStatus = newDisk
             self.auditRecords = SafeTrashExecutor.shared.loadAuditRecords()
+            self.showToast("自动守护已执行：\(self.autoDaemon.config.lastActionSummary)")
         }
-        autoDaemon.startMonitoringIfEnabled()
+        systemMonitor.$metrics
+            .sink { [weak self] _ in
+                self?.refreshDiskStatus(force: false)
+            }
+            .store(in: &cancellables)
+        autoDaemon.startMonitoringIfEnabled(triggerSoon: true)
+    }
+
+    func refreshDiskStatus(force: Bool = false) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastDiskRefreshAt) < 15.0 {
+            return
+        }
+        lastDiskRefreshAt = now
+        let latest = SystemDataScanner.currentDiskStatus()
+        if abs(latest.availableGB - diskStatus.availableGB) >= 0.05
+            || abs(latest.realFreeGB - diskStatus.realFreeGB) >= 0.05
+            || diskStatus.totalBytes != latest.totalBytes {
+            diskStatus = latest
+        }
     }
 
     // MARK: - 统计聚合
@@ -309,7 +335,29 @@ final class AppState: ObservableObject {
         }
     }
 
+    func setAutoCleanEnabled(_ enabled: Bool) {
+        autoDaemon.config.enabled = enabled
+        if enabled {
+            refreshDiskStatus(force: true)
+            autoDaemon.startMonitoringIfEnabled(triggerSoon: false)
+            if diskStatus.availableGB < autoDaemon.config.thresholdGB {
+                Task {
+                    let msg = await autoDaemon.evaluateAndRun(manualForce: false, cachedItems: items.isEmpty ? nil : items)
+                    self.diskStatus = SystemDataScanner.currentDiskStatus()
+                    self.auditRecords = SafeTrashExecutor.shared.loadAuditRecords()
+                    self.showToast(msg)
+                }
+            } else {
+                showToast("已开启自动守护（低于 \(Int(autoDaemon.config.thresholdGB)) GB 自动触发）")
+            }
+        } else {
+            autoDaemon.stopMonitoring()
+            showToast("已暂停低空间自动守护")
+        }
+    }
+
     func triggerAutoCheckNow() {
+        refreshDiskStatus(force: true)
         Task {
             let msg = await autoDaemon.evaluateAndRun(manualForce: true, cachedItems: items.isEmpty ? nil : items)
             self.diskStatus = SystemDataScanner.currentDiskStatus()
