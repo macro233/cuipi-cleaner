@@ -414,10 +414,11 @@ struct MediaCleanerTabView: View {
             let res = await Task.detached(priority: .userInitiated) {
                 MediaScannerService.shared.moveMediaToTrash(targets)
             }.value
-            mediaItems.removeAll { ids.contains($0.id) }
-            checkedIDs.subtract(ids)
-            appState.diskStatus = SystemDataScanner.currentDiskStatus()
-            appState.showToast("已将 \(res.succeededCount) 张图片/截图（\(ByteFormat.string(res.freedBytes))）移入废纸篓")
+            let removed = Set(res.removedPaths)
+            let removedIDs = Set(mediaItems.filter { removed.contains(URL(fileURLWithPath: $0.path).standardizedFileURL.path) }.map(\.id))
+            mediaItems.removeAll { removedIDs.contains($0.id) }
+            checkedIDs.subtract(removedIDs.isEmpty ? ids : removedIDs)
+            appState.reportToolResult(res, title: "媒体清理")
         }
     }
 }

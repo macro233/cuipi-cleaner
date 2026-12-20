@@ -59,6 +59,12 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>用于扫描并清理桌面上的旧安装包。</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>仅在您手动选择文稿目录进行空间分析时读取目录体积。</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>用于扫描下载目录中的 dmg、pkg 等安装包并清理。</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

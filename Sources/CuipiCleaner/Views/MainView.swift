@@ -51,6 +51,11 @@ struct MainView: View {
                     .environment(\.palette, p)
             }
         }
+        .sheet(item: $appState.cleanReport) { report in
+            CleanReportSheet(report: report)
+                .environmentObject(appState)
+                .environment(\.palette, p)
+        }
     }
 
     // MARK: - 顶栏（参考图左上圆形黑标 + 粗体名 + 右侧胶囊搜索与工具）
@@ -497,6 +502,8 @@ struct MainView: View {
                     OverviewTabView()
                 case .systemData:
                     SystemDataTabView()
+                case .tools:
+                    ToolsTabView()
                 case .uninstaller:
                     AppUninstallerTabView()
                 case .startupItems:

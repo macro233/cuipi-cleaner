@@ -8,6 +8,7 @@ struct QuickCleanSheet: View {
 
     let plan: QuickCleanPlan
     @State private var chosenIDs: Set<String> = []
+    @State private var executionMode: CleanExecutionMode = .permanent
 
     private var allDisplayItems: [ScanItem] {
         plan.autoSelectedItems + plan.suggestedReviewItems
@@ -132,22 +133,55 @@ struct QuickCleanSheet: View {
                         }
                     }
 
-                    HStack(spacing: 10) {
-                        Text("全部移入废纸篓，清理后可随时完整还原")
-                            .font(.system(size: 12))
+                    HStack(spacing: 8) {
+                        Text("清理方式")
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(p.mute)
+                        ForEach(CleanExecutionMode.allCases) { mode in
+                            let active = executionMode == mode
+                            Button {
+                                executionMode = mode
+                                appState.cleanExecutionMode = mode
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(mode.title)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    Text(mode.shortTitle)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(active ? p.primary : p.mute)
+                                }
+                                .foregroundStyle(active ? p.primary : p.ink)
+                                .padding(.horizontal, 12)
+                                .frame(height: 42)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(active ? p.primarySoft : p.group)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }
+
+                    HStack(spacing: 10) {
+                        Text(executionMode.note)
+                            .font(.system(size: 12))
+                            .foregroundStyle(executionMode == .permanent ? p.warning : p.mute)
                         Spacer()
                         CuipiPillButton(title: "取消", kind: .neutral, height: 38) {
                             dismiss()
                         }
                         CuipiPillButton(
-                            title: "确认移入废纸篓（\(ByteFormat.gbString(selectedBytes))）",
-                            icon: "trash",
+                            title: executionMode == .permanent
+                                ? "永久删除并释放 \(ByteFormat.gbString(selectedBytes))"
+                                : "移入废纸篓（\(ByteFormat.gbString(selectedBytes))）",
+                            icon: executionMode == .permanent ? "trash.slash" : "trash",
                             kind: .cta,
                             height: 38,
                             isDisabled: selectedItems.isEmpty
                         ) {
-                            appState.executeClean(targets: selectedItems, source: .quickClean)
+                            appState.cleanExecutionMode = executionMode
+                            appState.executeClean(targets: selectedItems, source: .quickClean, mode: executionMode)
                             dismiss()
                         }
                     }
@@ -155,9 +189,10 @@ struct QuickCleanSheet: View {
             }
             .padding(20)
         }
-        .frame(width: 680, height: 600)
+        .frame(width: 680, height: 640)
         .onAppear {
             chosenIDs = Set(plan.autoSelectedItems.map(\.id))
+            executionMode = appState.cleanExecutionMode
         }
     }
 

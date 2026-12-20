@@ -103,4 +103,61 @@ enum ProtectedPaths {
         }
         return path
     }
+
+    /// macOS 14+ 的 App 本体修改（卸载、覆盖安装）需要「App 管理」授权
+    static func openAppManagementSettings() {
+        openPrivacyPane("x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles")
+    }
+
+    /// 清理其他应用缓存、容器、浏览器数据需要「完全磁盘访问权限」
+    static func openFullDiskAccessSettings() {
+        openPrivacyPane("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+    }
+
+    private static func openPrivacyPane(_ string: String) {
+        guard let url = URL(string: string) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// 通过真实打开 TCC 数据库判断是否已获得完全磁盘访问权限（不弹窗、不改动文件）
+    static var hasFullDiskAccess: Bool {
+        let path = "\(home)/Library/Application Support/com.apple.TCC/TCC.db"
+        guard let handle = FileHandle(forReadingAtPath: path) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 1)) != nil
+    }
+
+    static func parentDirectoryWritable(for path: String) -> Bool {
+        let parent = (path as NSString).deletingLastPathComponent
+        return FileManager.default.isWritableFile(atPath: parent)
+    }
+
+    private static let exactProtected: Set<String> = [
+        "/", "/Applications", "/Library", "/System", "/Users", "/Volumes",
+        "/private", "/private/var", "/usr", "/bin", "/sbin", "/etc",
+        "\(home)", "\(home)/Library", "\(home)/Library/Caches",
+        "\(home)/Library/Application Support", "\(home)/Library/Containers",
+        "\(home)/Library/Group Containers", "\(home)/Library/Logs",
+        "\(home)/Library/Preferences", "\(home)/Downloads", "\(home)/Desktop",
+        "\(home)/Documents", "\(home)/Pictures", "\(home)/Movies", "\(home)/Music",
+        "\(home)/.Trash"
+    ]
+
+    /// 关键目录本身（如家目录、~/Library、~/Downloads），只禁止删除目录本身，不禁止其子项
+    static func isCriticalDirectory(_ path: String) -> Bool {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        return exactProtected.contains(normalized)
+    }
+
+    /// 允许删除的精确路径校验：拒绝根目录、家目录以及受保护目录本身
+    static func isUnsafeDeletionTarget(_ path: String) -> Bool {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        return exactProtected.contains(normalized) || isHardProtected(path: normalized)
+    }
+
+    static func isFDASensitive(path: String) -> Bool {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        return normalized.hasPrefix("\(home)/Library/")
+            || normalized.hasPrefix("/Library/")
+    }
 }

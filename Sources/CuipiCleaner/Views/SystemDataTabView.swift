@@ -29,6 +29,7 @@ struct SystemDataTabView: View {
     @State private var groupByCategory: Bool = false
     @State private var collapsedCategories: Set<ScanCategory> = []
     @State private var aiFilter: AIQuickFilter = .all
+    @State private var showPermanentConfirm = false
 
     private var displayedItems: [ScanItem] {
         let base = appState.filteredItems.filter { item in
@@ -97,6 +98,10 @@ struct SystemDataTabView: View {
     var body: some View {
         CuipiCard(padding: 0) {
             VStack(spacing: 0) {
+                FDAStatusBanner()
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+
                 // 顶部标题 + 核心动作
                 HStack(spacing: 8) {
                     Text(headerTitle)
@@ -310,10 +315,33 @@ struct SystemDataTabView: View {
                             .font(.system(size: 13, weight: .bold))
                             .monospacedDigit()
                             .foregroundStyle(p.ink)
-                        Text("预计移入废纸篓 \(ByteFormat.gbString(appState.selectedTotalBytes))（100% 可恢复）")
+                        Text(appState.cleanExecutionMode == .permanent
+                             ? "将永久删除 \(ByteFormat.gbString(appState.selectedTotalBytes))（立即释放，不可恢复）"
+                             : "预计移入废纸篓 \(ByteFormat.gbString(appState.selectedTotalBytes))（清空废纸篓后释放）")
                             .font(.system(size: 11.5))
                             .monospacedDigit()
-                            .foregroundStyle(p.mute)
+                            .foregroundStyle(appState.cleanExecutionMode == .permanent ? p.warning : p.mute)
+                    }
+
+                    HStack(spacing: 6) {
+                        ForEach(CleanExecutionMode.allCases) { mode in
+                            let active = appState.cleanExecutionMode == mode
+                            Button {
+                                appState.cleanExecutionMode = mode
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: mode == .permanent ? "trash.slash" : "trash")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text(mode == .permanent ? "直接删除" : "废纸篓")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                .foregroundStyle(active ? p.primary : p.chipInk)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(Capsule().fill(active ? p.primarySoft : p.chip))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
 
                     Spacer()
@@ -325,18 +353,36 @@ struct SystemDataTabView: View {
                     }
 
                     CuipiPillButton(
-                        title: appState.isExecutingClean ? "处理中..." : "移入废纸篓",
-                        icon: "trash",
+                        title: appState.isExecutingClean
+                            ? "处理中..."
+                            : (appState.cleanExecutionMode == .permanent ? "永久删除" : "移入废纸篓"),
+                        icon: appState.cleanExecutionMode == .permanent ? "trash.slash" : "trash",
                         kind: .cta,
                         height: 38,
                         isDisabled: appState.selectedItemIDs.isEmpty || appState.isExecutingClean
                     ) {
-                        appState.executeManualSelection()
+                        if appState.cleanExecutionMode == .permanent {
+                            showPermanentConfirm = true
+                        } else {
+                            appState.executeManualSelection()
+                        }
                     }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
             }
+        }
+        .confirmationDialog(
+            "永久删除 \(appState.selectedItemIDs.count) 项？",
+            isPresented: $showPermanentConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("永久删除并释放 \(ByteFormat.gbString(appState.selectedTotalBytes))", role: .destructive) {
+                appState.executeManualSelection()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("文件将被直接删除，无法从废纸篓恢复。系统级目录会自动弹出一次管理员授权；若失败会显示具体原因。")
         }
     }
 

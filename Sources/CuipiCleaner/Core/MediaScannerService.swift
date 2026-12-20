@@ -112,34 +112,34 @@ final class MediaScannerService {
     }
 
     func moveMediaToTrash(_ items: [MediaFileItem]) -> ExecutionResult {
-        let fm = FileManager.default
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let trashDir = (ProtectedPaths.home as NSString)
-            .appendingPathComponent(".Trash/脆皮图片清理_\(formatter.string(from: Date()))")
-        try? fm.createDirectory(atPath: trashDir, withIntermediateDirectories: true)
-
-        var ok = 0
-        var skipped = 0
-        var freed: Int64 = 0
-        for item in items {
-            let src = URL(fileURLWithPath: item.path)
-            guard fm.fileExists(atPath: item.path) else { skipped += 1; continue }
-            let dst = URL(fileURLWithPath: (trashDir as NSString).appendingPathComponent(item.name))
-            do {
-                try fm.moveItem(at: src, to: dst)
-                ok += 1
-                freed += item.sizeBytes
-            } catch {
-                do {
-                    try fm.trashItem(at: src, resultingItemURL: nil)
-                    ok += 1
-                    freed += item.sizeBytes
-                } catch {
-                    skipped += 1
-                }
-            }
+        let scanItems = items.map { item in
+            ScanItem(
+                id: item.path,
+                name: item.name,
+                path: item.path,
+                displayPath: item.displayPath,
+                sizeBytes: item.sizeBytes,
+                category: .appData,
+                tier: .review,
+                reason: "媒体文件：\(item.kind.rawValue)",
+                impact: "移入废纸篓，可恢复",
+                regrows: "不会自动再生",
+                lastModified: item.modifiedDate,
+                ownerAppName: nil,
+                ownerAppInstalled: nil,
+                ownerAppRunning: false,
+                isAutoCleanWhitelist: false,
+                manualCommand: nil
+            )
         }
-        return ExecutionResult(succeededCount: ok, skippedCount: skipped, freedBytes: freed, trashedFolderPath: ok > 0 ? trashDir : nil, skippedReasons: [])
+        guard !scanItems.isEmpty else {
+            return ExecutionResult(succeededCount: 0, skippedCount: 0, freedBytes: 0, trashedFolderPath: nil, skippedReasons: [], mode: .trash)
+        }
+        return SafeTrashExecutor.shared.execute(
+            items: scanItems,
+            source: .manual,
+            mode: .trash,
+            allowProtectedPaths: Set(scanItems.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
+        )
     }
 }

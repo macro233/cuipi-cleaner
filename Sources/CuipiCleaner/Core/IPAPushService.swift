@@ -70,6 +70,7 @@ final class IPAPushService: ObservableObject {
     @Published var devices: [IPhoneDevice] = []
     @Published var accounts: [SigningAccount] = []
     @Published var entries: [PushedApp] = []
+    @Published var discoveryHint: String? = nil
     @Published var selectedUDID: String = UserDefaults.standard.string(forKey: "cuipi.ipapush.device") ?? ""
     @Published var selectedIdentity: String = UserDefaults.standard.string(forKey: "cuipi.ipapush.identity") ?? ""
     @Published var isBusy = false
@@ -103,9 +104,11 @@ final class IPAPushService: ObservableObject {
     }
 
     private let exportPath = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    private let noDeviceMessage = "✗ 未发现已连接/已配对的 iPhone（请插 USB 线解锁并信任；无线安装需先用 USB 配对并在 Finder 勾选「通过 Wi-Fi 与此 iPhone 同步」，且与 Mac 连同一 Wi-Fi）"
 
     init() {
         entries = loadEntries()
+        syncAutoRefreshState()
     }
 
     // MARK: 状态选择
@@ -131,6 +134,7 @@ final class IPAPushService: ObservableObject {
     // MARK: 加载设备 / 账号
 
     func refreshDevices() async {
+        syncAutoRefreshState()
         guard let pmd = pymobiledevice3 else {
             appendLog("✗ 未找到 pymobiledevice3（安装：python3 -m pip install --user pymobiledevice3）")
             return
@@ -140,7 +144,8 @@ final class IPAPushService: ObservableObject {
               let data = out.data(using: .utf8),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             devices = []
-            appendLog("✗ 未发现已连接/已配对的 iPhone（请解锁手机并保证与 Mac 同一 Wi-Fi）")
+            discoveryHint = nil
+            appendLog(noDeviceMessage)
             return
         }
         devices = arr.compactMap { item in
@@ -155,9 +160,32 @@ final class IPAPushService: ObservableObject {
                 connectionType: item["ConnectionType"] as? String ?? ""
             )
         }
+        if devices.isEmpty {
+            discoveryHint = await probeBonjour(pmd: pmd)
+            if let hint = discoveryHint {
+                appendLog("› \(hint)")
+            } else {
+                appendLog(noDeviceMessage)
+            }
+            return
+        }
+        discoveryHint = nil
         if currentDevice == nil, let first = devices.first {
             selectDevice(first.udid)
         }
+    }
+
+    /// usbmux 登记不到设备时，再用 bonjour 看手机是否在局域网里，区分「没开机/不同网」与「无线通道未登记」
+    private func probeBonjour(pmd: String) async -> String? {
+        let (code, out) = await run("\(pmd.shellQuoted) bonjour mobdev2 2>/dev/null")
+        guard code == 0,
+              let data = out.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let first = arr.first else { return nil }
+        let name = first["DeviceName"] as? String ?? "iPhone"
+        let os = first["ProductVersion"] as? String
+        let label = os.map { "「\(name)」（iOS \($0)）" } ?? "「\(name)」"
+        return "局域网里看到 \(label)，但系统未登记为无线安装设备 · 请插 USB 线并解锁信任；无线安装需先用 USB 配对并在 Finder 勾选「通过 Wi-Fi 与此 iPhone 同步」，且手机与 Mac 连同一个普通 Wi-Fi（手机热点下无法无线安装）后刷新"
     }
 
     func refreshAccounts() async {
@@ -294,9 +322,9 @@ final class IPAPushService: ObservableObject {
                 appendLog("› 现有签名有效，直接安装")
             }
 
-            busyTitle = "正在安装到 \(device.name)…"
+            busyTitle = "正在安装…"
             let (code, out) = await run("\(pmd.shellQuoted) apps install --udid \(device.udid.shellQuoted) \(appPath.path.shellQuoted)")
-            guard code == 0 else { throw PushError.message("安装失败：\(out.suffix(400))") }
+            guard code == 0 else { throw PushError.message(installFailureMessage(out)) }
 
             let isNew = !entries.contains { $0.bundleID == bundleID }
             saveEntry(inspection: inspection, bundleID: bundleID, account: account, device: device,
@@ -394,6 +422,13 @@ final class IPAPushService: ObservableObject {
                 ?? accounts.first { $0.teamID == entry.teamID }
                 ?? currentAccount
             guard let account else { throw PushError.message("找不到对应签名账号") }
+            if !devices.contains(where: { $0.udid == entry.deviceUDID }) {
+                await refreshDevices()
+            }
+            guard let device = devices.first(where: { $0.udid == entry.deviceUDID }) ?? currentDevice else {
+                appendLog("✗ \(entry.displayName) 未重推：iPhone 当前未连接，请按提示连接后点「刷新设备」重试")
+                return
+            }
             ensureHelperProject()
 
             let profURL = helperOut.appendingPathComponent("Release-iphoneos/SignHelper.app/embedded.mobileprovision")
@@ -405,13 +440,13 @@ final class IPAPushService: ObservableObject {
 
             try await resign(app: appURL, profile: profURL, account: account)
 
-            let udid = currentDevice?.udid ?? entry.deviceUDID
-            let (code, out) = await run("\(pmd.shellQuoted) apps install --udid \(udid.shellQuoted) \(appURL.path.shellQuoted)")
-            guard code == 0 else { throw PushError.message("安装失败：\(out.suffix(400))") }
+            let (code, out) = await run("\(pmd.shellQuoted) apps install --udid \(device.udid.shellQuoted) \(appURL.path.shellQuoted)")
+            guard code == 0 else { throw PushError.message(installFailureMessage(out)) }
 
             if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
                 entries[idx].lastInstalledAt = Date()
                 entries[idx].profileExpiry = expiry
+                entries[idx].deviceUDID = device.udid
                 persist()
             }
             appendLog("✓ \(entry.displayName) 已重新推送到手机")
@@ -580,9 +615,9 @@ final class IPAPushService: ObservableObject {
                 .first(where: { $0.pathExtension == "app" }) else {
                 throw PushError.message("编译产物中未找到 .app")
             }
-            busyTitle = "正在安装到 \(device.name)…"
+            busyTitle = "正在安装…"
             let (ic, io) = await run("\(pmd.shellQuoted) apps install --udid \(device.udid.shellQuoted) \(app.path.shellQuoted)")
-            guard ic == 0 else { throw PushError.message("安装失败：\(io.suffix(400))") }
+            guard ic == 0 else { throw PushError.message(installFailureMessage(io)) }
             let plist = NSDictionary(contentsOf: app.appendingPathComponent("Info.plist")) ?? [:]
             let name = (plist["CFBundleDisplayName"] as? String) ?? (plist["CFBundleName"] as? String) ?? slug
             appendLog("✓ \(name) 已编译并安装到 \(device.name)（源码工程）")
@@ -599,6 +634,22 @@ final class IPAPushService: ObservableObject {
         return list
     }
 
+    /// launchd 自动续签只会写 .last_refresh，把成功时间同步回列表，避免界面一直显示旧的上次推送时间
+    private func syncAutoRefreshState() {
+        var changed = false
+        for idx in entries.indices {
+            let dir = URL(fileURLWithPath: entries[idx].appDirPath).deletingLastPathComponent()
+            guard let text = try? String(contentsOf: dir.appendingPathComponent(".last_refresh"), encoding: .utf8),
+                  let ts = TimeInterval(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
+            let refreshedAt = Date(timeIntervalSince1970: ts)
+            if refreshedAt > (entries[idx].lastInstalledAt ?? .distantPast) {
+                entries[idx].lastInstalledAt = refreshedAt
+                changed = true
+            }
+        }
+        if changed { persist() }
+    }
+
     private func persist() {
         if let data = try? JSONEncoder().encode(entries) {
             try? data.write(to: entriesFile)
@@ -606,8 +657,39 @@ final class IPAPushService: ObservableObject {
     }
 
     func appendLog(_ line: String) {
+        if logLines.last == line { return }
         logLines.append(line)
         if logLines.count > 200 { logLines.removeFirst(logLines.count - 200) }
+    }
+
+    /// 把 pymobiledevice3 的安装报错转成中文；免费证书 3 个上限时列出占用名单
+    private func installFailureMessage(_ raw: String) -> String {
+        if raw.contains("Device not found") || raw.contains("usbmuxd device matching") {
+            return "安装失败：手机未连接（Mac 当前未发现这台 iPhone）。请插 USB 线解锁并信任，或在 Finder 勾选「通过 Wi-Fi 与此 iPhone 同步」后点「刷新设备」重试。"
+        }
+        let cleaned = raw.split(separator: "\n").map(String.init).filter { line in
+            !line.contains("NotOpenSSLWarning") && !line.contains("warnings.warn(")
+                && !line.contains("urllib3 v2 only supports") && !line.contains("Run again with -v")
+        }.joined(separator: "\n")
+        guard cleaned.contains("maximum number of installed apps using a free developer profile") else {
+            return "安装失败：\(cleaned.suffix(400))"
+        }
+        let known = ["com.kdt.livecontainer": "LiveContainer",
+                     "com.zhosix.sidekite": "SideKite",
+                     "com.cuipi.airbeep": "AirBeep"]
+        var names: [String] = []
+        let regex = try? NSRegularExpression(pattern: #""([^"]+)""#)
+        for m in regex?.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) ?? [] {
+            guard let r = Range(m.range(at: 1), in: cleaned) else { continue }
+            var id = String(cleaned[r])
+            id = id.replacingOccurrences(of: #"^[A-Z0-9]{10}\."#, with: "", options: .regularExpression)
+            id = id.replacingOccurrences(of: #"\.[A-Z0-9]{10}$"#, with: "", options: .regularExpression)
+            let name = entries.first { $0.bundleID == id || $0.originalBundleID == id }?.displayName
+                ?? known[id] ?? id
+            if !names.contains(name) { names.append(name) }
+        }
+        let list = names.isEmpty ? "3 个免费签名 App" : names.joined(separator: "、")
+        return "免费证书一台 iPhone 最多同时装 3 个 App，现已占满：\(list)。注意该上限按设备计算，换签名账号不会释放名额。请在手机上长按删除其中一个（或把新 App 放进 LiveContainer 里运行，不占名额），再重试。"
     }
 
     private func run(_ cmd: String) async -> (Int32, String) {

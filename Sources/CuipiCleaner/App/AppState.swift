@@ -6,6 +6,7 @@ import SwiftUI
 enum MainTab: String, CaseIterable, Identifiable {
     case overview = "总览"
     case systemData = "系统数据"
+    case tools = "深度清理"
     case uninstaller = "应用卸载"
     case startupItems = "启动项"
     case media = "截图大图"
@@ -18,6 +19,20 @@ enum MainTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct CleanReport: Identifiable {
+    let id = UUID()
+    let title: String
+    let succeededCount: Int
+    let freedBytes: Int64
+    let trashedBytes: Int64
+    let failures: [ExecutionFailure]
+    let mode: CleanExecutionMode
+    let trashedFolderPath: String?
+
+    var needsFullDiskAccess: Bool { failures.contains { $0.needsFullDiskAccess } }
+    var needsAdmin: Bool { failures.contains { $0.needsAdmin } }
+}
+
 @MainActor
 final class AppState: ObservableObject {
     @Published var isDarkTheme: Bool {
@@ -26,6 +41,14 @@ final class AppState: ObservableObject {
             NSApp.appearance = NSAppearance(named: isDarkTheme ? .darkAqua : .aqua)
         }
     }
+
+    @Published var cleanExecutionMode: CleanExecutionMode {
+        didSet {
+            UserDefaults.standard.set(cleanExecutionMode.rawValue, forKey: "cuipi.clean.executionMode")
+        }
+    }
+
+    @Published var cleanReport: CleanReport?
 
     @Published var launchAtLogin: Bool = LaunchAtLoginManager.shared.isEnabled
     @Published var aiConfig: AIConfig = AIAdvisorService.shared.loadConfig() {
@@ -70,6 +93,12 @@ final class AppState: ObservableObject {
 
     init() {
         self.isDarkTheme = UserDefaults.standard.bool(forKey: "cuipi.theme.isDark")
+        if let raw = UserDefaults.standard.string(forKey: "cuipi.clean.executionMode"),
+           let saved = CleanExecutionMode(rawValue: raw) {
+            self.cleanExecutionMode = saved
+        } else {
+            self.cleanExecutionMode = .permanent
+        }
         snapshots = ScanSnapshotStore.shared.load()
         auditRecords = SafeTrashExecutor.shared.loadAuditRecords()
         loadCachedScan()
@@ -308,21 +337,30 @@ final class AppState: ObservableObject {
     func executeManualSelection() {
         let targets = items.filter { selectedItemIDs.contains($0.id) && $0.isSelectable }
         guard !targets.isEmpty else { return }
-        executeClean(targets: targets, source: .manual)
+        executeClean(targets: targets, source: .manual, mode: cleanExecutionMode)
     }
 
-    func executeClean(targets: [ScanItem], source: CleanTriggerSource) {
+    func executeClean(targets: [ScanItem], source: CleanTriggerSource, mode: CleanExecutionMode? = nil) {
         guard !targets.isEmpty, !isExecutingClean else { return }
+        let executionMode = mode ?? cleanExecutionMode
         isExecutingClean = true
         let targetIDs = Set(targets.map(\.id))
 
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                SafeTrashExecutor.shared.execute(items: targets, source: source, directPurgeRebuildable: false)
+                SafeTrashExecutor.shared.execute(items: targets, source: source, mode: executionMode)
             }.value
 
-            self.items.removeAll { targetIDs.contains($0.id) }
-            self.selectedItemIDs.subtract(targetIDs)
+            let removed = Set(result.removedPaths)
+            let removedItemIDs = Set(self.items
+                .filter { removed.contains(URL(fileURLWithPath: $0.id).standardizedFileURL.path) }
+                .map(\.id))
+            if removedItemIDs.isEmpty {
+                self.items.removeAll { targetIDs.contains($0.id) && result.succeededCount == targets.count }
+            } else {
+                self.items.removeAll { removedItemIDs.contains($0.id) }
+            }
+            self.selectedItemIDs.subtract(removedItemIDs)
             if let lastDate = self.lastScannedAt {
                 self.saveCachedScan(items: self.items, date: lastDate)
             }
@@ -330,8 +368,49 @@ final class AppState: ObservableObject {
             self.auditRecords = SafeTrashExecutor.shared.loadAuditRecords()
             self.isExecutingClean = false
 
-            let skipNote = result.skippedCount > 0 ? "（安全跳过 \(result.skippedCount) 项）" : ""
-            self.showToast("已将 \(result.succeededCount) 项（\(ByteFormat.gbString(result.freedBytes))）安全移入废纸篓\(skipNote)")
+            if result.failures.isEmpty {
+                if executionMode == .permanent {
+                    self.showToast("已永久删除 \(result.succeededCount) 项，立即释放 \(ByteFormat.gbString(result.freedBytes))")
+                } else {
+                    self.showToast("已移入废纸篓 \(result.succeededCount) 项（\(ByteFormat.gbString(result.trashedBytes))），清空废纸篓后释放空间")
+                }
+            } else {
+                let failNote = result.succeededCount > 0 ? "成功 \(result.succeededCount) 项，" : ""
+                self.showToast("\(failNote)\(result.skippedCount) 项未完成，正在显示原因")
+                self.cleanReport = CleanReport(
+                    title: executionMode == .permanent ? "删除结果" : "移入废纸篓结果",
+                    succeededCount: result.succeededCount,
+                    freedBytes: result.freedBytes,
+                    trashedBytes: result.trashedBytes,
+                    failures: result.failures,
+                    mode: executionMode,
+                    trashedFolderPath: result.trashedFolderPath
+                )
+            }
+        }
+    }
+
+    func reportToolResult(_ result: ExecutionResult, title: String) {
+        auditRecords = SafeTrashExecutor.shared.loadAuditRecords()
+        refreshDiskStatus(force: true)
+        if result.failures.isEmpty {
+            if result.mode == .permanent {
+                showToast("\(title)：已永久删除 \(result.succeededCount) 项，释放 \(ByteFormat.gbString(result.freedBytes))")
+            } else {
+                showToast("\(title)：已移入废纸篓 \(result.succeededCount) 项（\(ByteFormat.gbString(result.trashedBytes))），清空废纸篓后释放空间")
+            }
+        } else {
+            let done = result.succeededCount > 0 ? "成功 \(result.succeededCount) 项，" : ""
+            showToast("\(title)：\(done)\(result.skippedCount) 项未完成，正在显示原因")
+            cleanReport = CleanReport(
+                title: "\(title)结果",
+                succeededCount: result.succeededCount,
+                freedBytes: result.freedBytes,
+                trashedBytes: result.trashedBytes,
+                failures: result.failures,
+                mode: result.mode,
+                trashedFolderPath: result.trashedFolderPath
+            )
         }
     }
 

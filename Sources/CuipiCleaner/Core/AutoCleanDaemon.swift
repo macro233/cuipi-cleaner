@@ -152,18 +152,19 @@ final class AutoCleanDaemon: ObservableObject {
             SafeTrashExecutor.shared.execute(
                 items: chosen,
                 source: .autoGuard,
-                directPurgeRebuildable: directPurge
+                mode: directPurge ? .permanent : .trash
             )
         }.value
 
         let newDisk = SystemDataScanner.currentDiskStatus()
         onDiskStatusRefreshed?(newDisk)
-        let freedStr = ByteFormat.gbString(result.freedBytes)
         let summary: String
         if directPurge {
+            let freedStr = ByteFormat.gbString(result.freedBytes)
             summary = String(format: "已自动释放 %@ 可重建缓存（%d 项），当前可用 %.1f GB", freedStr, result.succeededCount, newDisk.availableGB)
         } else {
-            summary = String(format: "已将 %@ 安全缓存移入废纸篓（%d 项），清空废纸篓或切换「全自动释放」可立即腾出空间", freedStr, result.succeededCount)
+            let trashedStr = ByteFormat.gbString(result.trashedBytes)
+            summary = String(format: "已将 %@ 安全缓存移入废纸篓（%d 项），清空废纸篓或切换「全自动释放」可立即腾出空间", trashedStr, result.succeededCount)
         }
 
         config.lastTriggeredAt = Date()

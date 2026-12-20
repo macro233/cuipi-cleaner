@@ -245,6 +245,8 @@ struct CuipiSectionHeader: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(p.primary)
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
     }

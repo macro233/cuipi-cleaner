@@ -9,6 +9,7 @@ struct IPAPushTabView: View {
     @Environment(\.palette) private var p
 
     @State private var isDropTargeted = false
+    @State private var isRefreshing = false
 
     var body: some View {
         CuipiCard(padding: 0) {
@@ -61,6 +62,9 @@ struct IPAPushTabView: View {
                         .lineLimit(1)
                 }
             }
+            CuipiPillButton(title: "刷新设备", icon: "arrow.clockwise", kind: .neutral, height: 34, isDisabled: isRefreshing) {
+                refreshAll()
+            }
             CuipiPillButton(title: "选 IPA", icon: "doc.badge.plus", kind: .cta, height: 34) {
                 pick(ipaOnly: true)
             }
@@ -93,9 +97,10 @@ struct IPAPushTabView: View {
                         .foregroundStyle(p.ink)
                     Spacer()
                     if svc.devices.isEmpty {
-                        Text("未发现（解锁手机、同 Wi-Fi）")
+                        Text(svc.discoveryHint ?? "未发现 · 解锁手机并连同一 Wi-Fi")
                             .font(.system(size: 12))
                             .foregroundStyle(p.warning)
+                            .lineLimit(1)
                     } else {
                         Menu {
                             ForEach(svc.devices) { device in
@@ -111,7 +116,6 @@ struct IPAPushTabView: View {
                         .menuStyle(.borderlessButton)
                         .fixedSize()
                     }
-                    refreshButton
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 46)
@@ -159,6 +163,8 @@ struct IPAPushTabView: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(p.ink)
                 .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 260, alignment: .leading)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(p.mute)
@@ -168,21 +174,14 @@ struct IPAPushTabView: View {
         .background(Capsule().fill(p.chip))
     }
 
-    private var refreshButton: some View {
-        Button {
-            Task {
-                await svc.refreshDevices()
-                await svc.refreshAccounts()
-            }
-        } label: {
-            Image(systemName: "arrow.clockwise")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(p.mute)
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(p.chip))
+    private func refreshAll() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        Task {
+            await svc.refreshDevices()
+            await svc.refreshAccounts()
+            isRefreshing = false
         }
-        .buttonStyle(.plain)
-        .help("重新检测 iPhone 与签名账号")
     }
 
     // MARK: 拖放区
